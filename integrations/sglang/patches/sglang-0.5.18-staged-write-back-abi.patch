@@ -1,0 +1,91 @@
+--- a/sglang/kernels/jit/csrc/kvcacheio/staged_write_back.cuh	2026-10-23 13:49:56.794765463 +0000
++++ b/sglang/kernels/jit/csrc/kvcacheio/staged_write_back.cuh	2026-10-23 13:50:10.903038644 +0000
+@@ -10,39 +10,37 @@
+ namespace sglang {
+ 
+ #if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12080
+-#if CUDA_VERSION >= 13000
+-using CudaMemcpyBatchPtr = const void*;
+-using CudaMemcpyBatchAsyncFn = cudaError_t (*)(
+-    CudaMemcpyBatchPtr*,
+-    CudaMemcpyBatchPtr*,
+-    const size_t*,
+-    size_t,
+-    cudaMemcpyAttributes*,
+-    size_t*,
+-    size_t,
+-    cudaStream_t);
+-#else
++// The JIT can build with an older toolkit than the CUDA runtime the process loaded (here: headers
++// 12.8, torch's libcudart 13.0). cudaMemcpyBatchAsync lost its failIdx argument in 13.0, so calling
++// the 13.0 symbol with the 12.x argument list shifts the stream argument -- the segfault at page size
++// > 1. The argument list is chosen by the version of the runtime that provides the symbol.
+ using CudaMemcpyBatchPtr = void*;
+-using CudaMemcpyBatchAsyncFn = cudaError_t (*)(
+-    CudaMemcpyBatchPtr*,
+-    CudaMemcpyBatchPtr*,
+-    size_t*,
+-    size_t,
+-    cudaMemcpyAttributes*,
+-    size_t*,
+-    size_t,
+-    size_t*,
+-    cudaStream_t);
+-#endif
++using CudaMemcpyBatchAsyncFn = void*;
++using CudaMemcpyBatchAsync12 = cudaError_t (*)(
++    void**, void**, size_t*, size_t, cudaMemcpyAttributes*, size_t*, size_t, size_t*, cudaStream_t);
++using CudaMemcpyBatchAsync13 = cudaError_t (*)(
++    void**, void**, const size_t*, size_t, cudaMemcpyAttributes*, size_t*, size_t, cudaStream_t);
+ 
+ inline auto get_cuda_memcpy_batch_async() -> CudaMemcpyBatchAsyncFn {
+-  static CudaMemcpyBatchAsyncFn cuda_memcpy_batch_async = []() {
+-    void* symbol = dlsym(RTLD_DEFAULT, "cudaMemcpyBatchAsync");
+-    return reinterpret_cast<CudaMemcpyBatchAsyncFn>(symbol);
+-  }();
++  static void* cuda_memcpy_batch_async = dlsym(RTLD_DEFAULT, "cudaMemcpyBatchAsync");
+   return cuda_memcpy_batch_async;
+ }
+ 
++inline int cuda_memcpy_batch_async_runtime_version(void* symbol) {
++  static int version = [symbol]() {
++    Dl_info info{};
++    int v = 0;
++    if (dladdr(symbol, &info) == 0 || info.dli_fname == nullptr) return v;
++    void* lib = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
++    if (lib == nullptr) return v;
++    auto get_version = reinterpret_cast<cudaError_t (*)(int*)>(dlsym(lib, "cudaRuntimeGetVersion"));
++    if (get_version == nullptr || get_version(&v) != cudaSuccess) v = 0;
++    dlclose(lib);
++    return v;
++  }();
++  return version;
++}
++
+ inline auto call_cuda_memcpy_batch_async(
+     CudaMemcpyBatchAsyncFn copy_fn,
+     CudaMemcpyBatchPtr* dsts,
+@@ -53,12 +51,17 @@
+     size_t* attrs_idxs,
+     size_t num_attrs,
+     cudaStream_t stream) -> cudaError_t {
+-#if CUDA_VERSION >= 13000
+-  return copy_fn(dsts, srcs, sizes, count, attrs, attrs_idxs, num_attrs, stream);
+-#else
+-  size_t fail_idx = std::numeric_limits<size_t>::max();
+-  return copy_fn(dsts, srcs, sizes, count, attrs, attrs_idxs, num_attrs, &fail_idx, stream);
+-#endif
++  const int version = cuda_memcpy_batch_async_runtime_version(copy_fn);
++  if (version >= 13000) {
++    return reinterpret_cast<CudaMemcpyBatchAsync13>(copy_fn)(
++        dsts, srcs, sizes, count, attrs, attrs_idxs, num_attrs, stream);
++  }
++  if (version >= 12080) {
++    size_t fail_idx = std::numeric_limits<size_t>::max();
++    return reinterpret_cast<CudaMemcpyBatchAsync12>(copy_fn)(
++        dsts, srcs, sizes, count, attrs, attrs_idxs, num_attrs, &fail_idx, stream);
++  }
++  return cudaErrorNotSupported;
+ }
+ #endif
+ 

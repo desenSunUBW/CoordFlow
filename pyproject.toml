@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coordflow"
+version = "0.1.0"
+description = "CoordFlow: schedule each GPU's PCIe link as a time-shared resource for serving large models on PCIe-only nodes"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+dependencies = ["torch>=2.1", "numpy"]
+keywords = ["pcie", "gpu", "communication", "copy-engine", "llm-serving", "moe", "offloading", "vllm", "sglang"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: POSIX :: Linux",
+  "Environment :: GPU :: NVIDIA CUDA",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[tool.setuptools.packages.find]
+include = ["coordflow*"]
